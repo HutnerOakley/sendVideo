@@ -40,6 +40,8 @@ settings_*.json
 /workflows/*
 !/workflows/image.json
 !/workflows/video.json
+!/workflows/text_image.json
+!/workflows/text_video.json
 
 # Credentials and local environment
 .env

@@ -113,7 +113,7 @@ class Home(unittest.TestCase):
 
     def test_drag_and_config(self):
         s=self.s
-        s.import_file(ROOT/"使用说明.txt")
+        s.import_file(ROOT/"test.ps1")
         self.assertIn("无法导入",s.status.text())
         m=QMimeData()
         m.setUrls([QUrl.fromLocalFile(str(self.src))])

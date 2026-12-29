@@ -14,7 +14,7 @@ try {
     Copy-Item -LiteralPath 'examples\测试片.mp4','examples\测试片.srt' -Destination dist\SendVideo\examples -Force
     Copy-Item -LiteralPath docs -Destination dist\SendVideo -Recurse -Force
     New-Item -ItemType Directory -Force dist\SendVideo\workflows | Out-Null
-    foreach ($file in Get-Item -LiteralPath workflows\image.json,workflows\video.json) {
+    foreach ($file in Get-Item -LiteralPath workflows\image.json,workflows\video.json,workflows\text_image.json,workflows\text_video.json) {
         $target = Join-Path 'dist\SendVideo\workflows' $file.Name
         if (-not (Test-Path -LiteralPath $target)) {
             Copy-Item -LiteralPath $file.FullName -Destination $target

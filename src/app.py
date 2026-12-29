@@ -9,8 +9,8 @@ from datetime import datetime
 from pathlib import Path
 
 import cv2
-from PySide6.QtCore import Qt, QThread, Signal, QSize, QTimer
-from PySide6.QtGui import QIcon, QPixmap, QImage
+from PySide6.QtCore import Qt, Signal, QSize, QTimer
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QDialog,QLabel,QPushButton,
     QComboBox,QCheckBox,QLineEdit,QPlainTextEdit,QFormLayout,QHBoxLayout,
     QVBoxLayout,QListWidget,QListWidgetItem,QProgressBar,QTabWidget,QFileDialog,QMessageBox,
@@ -21,6 +21,9 @@ from routing import (MODES, SERVICES, STAGES, LOCAL, api_base,
                      load_settings, model_id, validate, SLOTS, MOTION, base_stage, category, active_slots,
                      assign, selection, needed, model_list, remember, supported, services, protocol, address)
 from library_ui import Management
+from widgets import button, combo, label, row, pix, Job, Preview
+from original_ui import Original
+from original import EXT
 from probes import check as probe
 
 CSS="""
@@ -71,37 +74,6 @@ QScrollBar:vertical{background:#191c24;width:10px}
 QScrollBar::handle:vertical{background:#50576b;border-radius:5px;min-height:24px}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0}
 """
-def label(t,name="hint"):
-    v=QLabel(t)
-    v.setObjectName(name)
-    v.setWordWrap(True)
-    return v
-
-def button(t,fn,primary=False):
-    b=QPushButton(t)
-    if primary:
-        b.setObjectName("primary")
-    b.clicked.connect(lambda checked=False: fn())
-    return b
-
-def combo(items):
-    v=QComboBox()
-    v.addItems(list(items))
-    return v
-
-def row(*items):
-    h=QHBoxLayout()
-    for obj in items:
-        if obj is None:
-            h.addStretch()
-        else:
-            h.addWidget(obj)
-    return h
-
-def pix(img):
-    h,w=img.shape[:2]
-    return QPixmap.fromImage(QImage(img.data,w,h,img.strides[0],QImage.Format_BGR888).copy())
-
 def gpu():
     try:
         return subprocess.check_output(["nvidia-smi","--query-gpu=name,memory.total","--format=csv,noheader"],timeout=3,creationflags=subprocess.CREATE_NO_WINDOW).decode().strip()
@@ -562,50 +534,6 @@ class Config(Management,QDialog):
         if not self.busy:
             super().reject()
 
-class Job(QThread):
-    progress=Signal(str,int,str,object)
-    def __init__(self,fn,key):
-        super().__init__()
-        self.fn,self.key=fn,key
-        self.error=""
-        self.paused=self.connection_error=False
-        self.result=None
-
-    def run(self):
-        def report(t,n,phase="",snapshot=None):
-            if self.isInterruptionRequested():
-                self.paused=True
-                raise InterruptedError("任务已暂停，已完成的镜头保存在项目中。")
-            self.progress.emit(t,n,phase,snapshot)
-        try:
-            self.result=self.fn(report)
-        except Exception as exc:
-            self.connection_error=isinstance(exc,ConnectionError)
-            msg=str(exc) or type(exc).__name__
-            for secret in self.key:
-                if secret:
-                    msg=msg.replace(secret,"[隐藏]")
-            self.error=msg
-
-class Preview(QLabel):
-    original=None
-    def show_image(self,image):
-        self.original=pix(image)
-        self.fit_image()
-
-    def setText(self,text):
-        self.original=None
-        super().setText(text)
-
-    def fit_image(self):
-        if self.original is not None:
-            self.setPixmap(self.original.scaled(self.size()-QSize(8,8),Qt.KeepAspectRatio,Qt.SmoothTransformation))
-
-    def resizeEvent(self,event):
-        super().resizeEvent(event)
-        self.fit_image()
-
-
 class Timeline(QListWidget):
     def resizeEvent(self,event):
         super().resizeEvent(event)
@@ -673,7 +601,7 @@ def view_page(content,title,hint,fn):
 class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("映绘  ·  SendVideo   |   漫剧工作台  V0.4")
+        self.setWindowTitle("映绘  ·  SendVideo   |   漫剧工作台  V0.5")
         screen=self.screen().availableGeometry()
         self.resize(min(1320,screen.width()-32),min(888,screen.height()-64))
         self.setAcceptDrops(True)
@@ -695,13 +623,19 @@ class Studio(QMainWindow):
         self.save_timer.setSingleShot(True)
         self.save_timer.timeout.connect(self.save)
         shell=QWidget()
-        self.setCentralWidget(shell)
+        self.pages_stack=QStackedWidget()
+        self.pages_stack.addWidget(shell)
+        self.setCentralWidget(self.pages_stack)
+        self.original=None
         main=QVBoxLayout(shell)
         main.setContentsMargins(14,10,14,9)
         self.open_btn=button("打开项目",self.open_project)
         self.import_btn=button("导入视频",self.choose,True)
         self.settings_btn=button("引擎设置",self.settings)
-        main.addLayout(row(label("映绘  /  SendVideo","brand"),None,self.open_btn,self.import_btn,
+        self.novel_btn=button("AI 原创",self.show_original)
+        badge=label("  ●  AI 翻拍  ")
+        badge.setStyleSheet("background:#443779;color:#eeeaff;border-radius:7px;padding:9px;font-weight:bold")
+        main.addLayout(row(label("映绘  /  SendVideo","brand"),badge,self.novel_btn,None,self.open_btn,self.import_btn,
                            self.settings_btn,button("使用说明",lambda:os.startfile(ROOT/"使用说明.txt"))))
         self.body=QSplitter()
         self.body.setHandleWidth(10)
@@ -901,7 +835,7 @@ class Studio(QMainWindow):
     def refresh_ui(self):
         ready=bool(self.p)
         busy=bool(self.worker)
-        for widget in [self.open_btn,self.import_btn,self.drop,self.demo,*self.options,*self.empty_buttons]:
+        for widget in [self.novel_btn,self.open_btn,self.import_btn,self.drop,self.demo,*self.options,*self.empty_buttons]:
             widget.setEnabled(not busy)
         self.viewport.setCurrentIndex(int(ready))
         self.guide.setVisible(not ready)
@@ -1133,6 +1067,10 @@ class Studio(QMainWindow):
     def import_file(self,file):
         if self.worker:
             return
+        if Path(file).suffix.lower() in EXT:
+            self.show_original()
+            self.original.import_file(Path(file))
+            return
         if not Path(file).is_file() or Path(file).suffix.lower() not in VIDEO_TYPES:
             self.status.setText("无法导入 · 请选择 MP4、MOV、MKV、AVI、WebM 或 M4V 视频。")
             return
@@ -1143,6 +1081,18 @@ class Studio(QMainWindow):
     def open_dir(self):
         os.startfile(self.folder)
 
+    def show_original(self,folder=None):
+        if self.worker:
+            return
+        self.stop_play()
+        self.save()
+        if not self.original:
+            self.original=Original(self,ROOT)
+            self.pages_stack.addWidget(self.original)
+        if folder:
+            self.original.open_folder(folder)
+        self.pages_stack.setCurrentWidget(self.original)
+
     def open_project(self):
         file,_=QFileDialog.getOpenFileName(self,"打开项目",str(ROOT/"projects"),"项目 (project.json)")
         if not file:
@@ -1150,6 +1100,9 @@ class Studio(QMainWindow):
         try:
             self.save()
             p=json.loads(Path(file).read_text("utf8"))
+            if p.get("type")=="novel_original":
+                self.show_original(Path(file).parent)
+                return
             if not p.get("shots") or not (Path(file).parent/"source.mp4").exists():
                 raise ValueError("项目缺少分镜或源画面")
             if not Path(p["original"]).is_file():
@@ -1170,7 +1123,7 @@ class Studio(QMainWindow):
         self.retry=self.output=None
         self.bar.setValue(0)
         self.percent.clear()
-        self.setWindowTitle("映绘  V0.4  /  "+Path(p["original"]).name)
+        self.setWindowTitle("映绘  V0.5  /  "+Path(p["original"]).name)
         self.status.setText("已载入项目 · 可先校对字幕，或直接预览离线画风")
         self.status.setToolTip("")
         self.info.setText(f'{len(p["shots"])} 镜  ·  {p["frames"]/FPS:.1f} 秒\n{p["subtitle_source"]}')
@@ -1598,6 +1551,12 @@ class Studio(QMainWindow):
         self.start(task,finish,stage,target,p)
 
     def closeEvent(self,event):
+        if self.original:
+            if self.original.worker:
+                event.ignore()
+                self.original.pause()
+                return
+            self.original.save()
         if self.worker:
             event.ignore()
             self.interrupt()
@@ -1630,6 +1589,26 @@ if __name__=="__main__":
             app.processEvents()
             assert studio.tabs.isEnabled() and studio.main_action.isEnabled()
             studio.grab().save(str(test/"home.png"))
+            studio.show_original()
+            app.processEvents()
+            assert studio.original.tabs.count()==4
+            studio.original.grab().save(str(test/"original.png"))
+            from original import new_project, shot, Production
+            original=test/"novel"
+            original.mkdir(exist_ok=True)
+            book=new_project("第一章 河岸\n小路把纸船放入河中。\n第二章 归途\n纸船靠岸。")
+            book.update(dub=False,ratio="16:9")
+            run("-i",src,"-c","copy",original/"clip.mp4")
+            for chapter in book["chapters"]:
+                scene=shot(chapter["id"])
+                scene.update(action=chapter["title"],speech="旁白："+chapter["text"].splitlines()[-1],
+                             seconds=2,clip="clip.mp4")
+                book["shots"].append(scene)
+            movie=Production(original,book,studio.cfg,{}, {},lambda *a:None).run("export")
+            studio.original.open_folder(original)
+            assert studio.original.shots.count()==2 and studio.original.chapters.count()==2
+            run("-i",original/movie,"-map","0:v:0","-map","0:a:0","-map","0:s:0","-c","copy","-f","null","-")
+            studio.original.back()
             for i in range(3):
                 studio.tabs.setCurrentIndex(i)
                 assert studio.empty_buttons[i].isVisible()
@@ -1669,7 +1648,7 @@ if __name__=="__main__":
             assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT))==96
             cap.release()
             run("-i",out,"-map","0:a:0","-map","0:s:0","-c","copy","-f","null","-")
-            log.write_text("PASS  V0.4 GUI, presets, 3 modes, 8 slots, providers, model library, workflows, FFmpeg, Vosk, ONNX, 2 shots, 96 frames, 720x1280, audio + subtitles","utf8")
+            log.write_text("PASS  V0.5 GUI, novel import + reopen + export, presets, 3 modes, 8 slots, providers, model library, workflows, FFmpeg, Vosk, ONNX, 2 shots, 96 frames, 720x1280, audio + subtitles","utf8")
         except Exception:
             log.write_text(traceback.format_exc(),"utf8")
             sys.exit(1)

@@ -3,7 +3,7 @@ from pathlib import Path
 import zipfile, tempfile, subprocess
 base=Path(__file__).resolve().parents[1]
 source=base/"work/bundle/SendVideo"
-package=base/"dist/SendVideo-0.4-win64.zip"
+package=base/"dist/SendVideo-0.5-win64.zip"
 # Stage and verify before replacing a previously working release.
 with tempfile.TemporaryDirectory(dir=base/"work",prefix="便携 验证") as tmp:
     candidate=Path(tmp)/package.name
@@ -11,6 +11,7 @@ with tempfile.TemporaryDirectory(dir=base/"work",prefix="便携 验证") as tmp:
         for root,names in [
             (source,["SendVideo.exe","_internal"]),
             (base,["使用说明.txt","requirements.txt","workflows/image.json","workflows/video.json",
+                   "workflows/text_image.json","workflows/text_video.json",
                    "models/mosaic-9.onnx","models/vosk-model-small-cn-0.22","docs",
                    "examples/测试片.mp4","examples/测试片.srt"])]:
             for name in names:
@@ -26,6 +27,6 @@ with tempfile.TemporaryDirectory(dir=base/"work",prefix="便携 验证") as tmp:
     ret=subprocess.run([dest/"SendVideo.exe","--self-test"],cwd=tmp,timeout=150,creationflags=subprocess.CREATE_NO_WINDOW)
     text=(dest/"selftest/result.txt").read_text("utf8")
     print(text)
-    assert ret.returncode==0 and text.startswith("PASS  V0.4")
+    assert ret.returncode==0 and text.startswith("PASS  V0.5")
     candidate.replace(package)
 print(package.stat().st_size)

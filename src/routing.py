@@ -168,7 +168,10 @@ def workflow(c,s,mid=None):
             not n.get("class_type") or not isinstance(n.get("inputs"),dict) for n in graph.values()):
         raise ValueError("请使用 ComfyUI 导出的 API 格式工作流")
     values=[v for n in graph.values() for v in n["inputs"].values() if isinstance(v,str)]
-    if "$image" not in values or "$prompt" not in values:
+    if s.startswith("text_"):
+        if "$prompt" not in values or "$image" in values or "$reference" in values:
+            raise ValueError("纯文本工作流需要 $prompt 且不接收参考图")
+    elif "$image" not in values or "$prompt" not in values:
         raise ValueError("工作流需要包含 $image 和 $prompt 输入占位符")
     return graph
 

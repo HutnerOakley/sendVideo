@@ -22,6 +22,7 @@ sys.path.insert(0, 'src')
 from routing import DEFAULT, workflow
 for stage in ('image', 'video'):
     workflow(DEFAULT, stage)
+    workflow(DEFAULT, 'text_'+stage, 'text_'+stage+'.json')
 for name in ('src/windows_version.rc','examples/\u6d4b\u8bd5\u7247.mp4','examples/\u6d4b\u8bd5\u7247.srt',
              'models/mosaic-9.onnx','models/vosk-model-small-cn-0.22/am/final.mdl',
              'models/vosk-model-small-cn-0.22/graph/HCLr.fst','models/vosk-model-small-cn-0.22/graph/Gr.fst'):

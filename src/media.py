@@ -223,7 +223,8 @@ def export(folder,p,clips,report):
                             raise ValueError("视频帧不完整 "+str(path))
                         pos += 1
                     image = raw if clips else render_filter(raw,p["style"])
-                    writer.send(fit(image,w,h,p["crop"]).tobytes())
+                    frame=fit(image,w,h,p["crop"])
+                    writer.send((frame[:,:,::-1] if p.get("type")=="novel_original" else frame).tobytes())
                     count+=1
                     if count%12==0:
                         report(f"合成画面 {count}/{p['frames']}",int(95*count/p["frames"]))
@@ -240,7 +241,7 @@ def export(folder,p,clips,report):
         srt.write_text("\n\n".join(f"{i+1}\n{timecode(a)} --> {timecode(b)}\n{t}" for i,(a,b,t) in enumerate(p["captions"]))+"\n","utf-8")
         args+=["-i",srt]
         maps+=["-map","2:s:0","-c:s","mov_text","-metadata:s:s:0","language=zho"]
-    report("合并原声与可开关字幕",98)
+    report("合并音轨与字幕",98)
     tmp=folder/"mux.mp4"
     run(*args,*maps,"-t",count/FPS,"-movflags","+faststart",tmp)
     tmp.replace(target)

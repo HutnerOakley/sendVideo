@@ -167,7 +167,7 @@ class Engines:
         content.append({"type":"text","text":text})
         provider=self.cfg["vision"]
         body=dict(model=model_id(self.cfg,"vision"),
-                  messages=[dict(role="user",content=content if images else text)],temperature=0.1,max_tokens=1200)
+                  messages=[dict(role="user",content=content if images else text)],temperature=0.1,max_tokens=1200 if images else 4096)
         if provider=="local":
             data=request("POST",self.ollama+"/v1/chat/completions",json=body).json()
         elif provider=="cloud":
@@ -194,14 +194,16 @@ class Engines:
         provider=self.cfg["image"]
         if provider!="cloud":
             model=model_id(self.cfg,"image")
-            if provider=="custom":
+            if provider=="custom" and not images:
+                data=self.service(provider,"/images/generations",json={"model":model,"prompt":prompt,"size":"auto"})
+            elif provider=="custom":
                 files=[("image[]",(f"ref{i}.png",cv2.imencode(".png",pic)[1].tobytes(),"image/png"))
                        for i,pic in enumerate(images)]
                 data=self.service(provider,"/images/edits",data={"model":model,"prompt":prompt,"size":"auto"},files=files)
             else:
                 size="2048x2048" if w==h else ("2560x1440" if w>h else "1440x2560")
                 data=self.service(provider,"/images/generations",json={
-                    "model":model,"image":[inline(i) for i in images],"prompt":prompt,
+                    "model":model,**({"image":[inline(i) for i in images]} if images else {}),"prompt":prompt,
                     "size":size,"response_format":"url","sequential_image_generation":"disabled"})
             if not data.get("data"):
                 raise ValueError("图像接口未返回图片，请核对协议")
@@ -242,20 +244,31 @@ class Engines:
             path.unlink(missing_ok=True)
         return "oss://"+dest
 
-    def video(self,prompt,img,seconds,seed,quality,taskfile,motion=None):
+    def video(self,prompt,img,seconds,seed,quality,taskfile,motion=None,canvas=None):
         if self.cfg["video"]=="local":
-            h,w=img.shape[:2]
-            return self.graph("video",[img],prompt,w,h,seed,max(17,4*round(seconds*6)+1))
+            w,h=canvas or img.shape[1::-1]
+            return self.graph("video",[] if img is None else [img],prompt,w,h,seed,max(17,4*round(seconds*6)+1))
         provider=self.cfg["video"]
         ark=provider in ("ark","gateway")
         if taskfile.exists():
             tid=taskfile.read_text("utf8")
         elif ark:
-            data=self.service(provider,TASKS,json={"model":model_id(self.cfg,"video"),"content":[{"type":"text","text":prompt[:1400]},
-                {"type":"image_url","image_url":{"url":inline(img)},"role":"first_frame"}],
+            content=[{"type":"text","text":prompt[:1400]}]
+            if img is not None:
+                content.append({"type":"image_url","image_url":{"url":inline(img)},"role":"first_frame"})
+            w,h=canvas or img.shape[1::-1]
+            data=self.service(provider,TASKS,json={"model":model_id(self.cfg,"video"),"content":content,
                 "duration":max(4,math.ceil(seconds)),"generate_audio":False,"resolution":quality.lower(),
-                "ratio":"9:16" if img.shape[0]>img.shape[1] else "16:9"})
+                "ratio":"9:16" if h>w else "16:9"})
             tid=data["id"]
+            taskfile.write_text(tid,"utf8")
+        elif img is None:
+            w,h=canvas
+            data=self.cloud("/api/v1/services/aigc/video-generation/video-synthesis",{
+                "model":self.cfg["cloud_vid"],"input":{"prompt":prompt[:1450]},
+                "parameters":{"size":f"{w}*{h}","duration":min(15,max(2,math.ceil(seconds))),
+                              "audio":False,"prompt_extend":True}},True)
+            tid=data["output"]["task_id"]
             taskfile.write_text(tid,"utf8")
         elif motion:
             url=self.motion_clip(*motion)
@@ -292,7 +305,7 @@ class Engines:
 
     def graph(self,stage,images,prompt,w,h,seed,frames):
         # ComfyUI API export, with exact-string placeholders (no code evaluation).
-        graph=workflow(self.cfg,stage)
+        graph=workflow(self.cfg,stage) if images else workflow(self.cfg,"text_"+stage,"text_"+stage+".json")
         files=[]
         for pic in images:
             data=cv2.imencode(".png",pic)[1].tobytes()
@@ -300,7 +313,9 @@ class Engines:
             files.append(request("POST",self.comfy+"/upload/image",files={"image":(name,data,"image/png")}).json()["name"])
         if stage=="video":
             w,h=(640,352) if w>h else (352,640)
-        params={"$prompt":prompt,"$image":files[0],"$reference":files[-1],"$width":w,"$height":h,"$frames":frames,"$seed":seed}
+        params={"$prompt":prompt,"$width":w,"$height":h,"$frames":frames,"$seed":seed}
+        if files:
+            params.update({"$image":files[0],"$reference":files[-1]})
         for node in graph.values():
             for key,value in node["inputs"].items():
                 if isinstance(value,str) and value in params:
