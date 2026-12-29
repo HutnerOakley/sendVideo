@@ -1,0 +1,17 @@
+这是在 Windows x64 上构建的开发预览版。所含第三方软件和模型保留各自许可。批量分发前应核对第三方许可证和服务商约定。
+
+Python 3.12     https://www.python.org/
+Qt / PySide6    https://www.qt.io/licensing/open-source-lgpl-obligations
+OpenCV          https://opencv.org/license/
+NumPy           https://numpy.org/
+FFmpeg 7.1 由 imageio-ffmpeg 携带，构建信息可执行随附 ffmpeg -version / -L 查询
+https://ffmpeg.org/download.html
+https://github.com/imageio/imageio-ffmpeg
+Vosk 0.3.45 及 vosk-model-small-cn-0.22，Apache 2.0
+https://alphacephei.com/vosk/models
+https://github.com/alphacep/vosk-api
+ONNX Model Zoo / fast_neural_style / mosaic-9.onnx，BSD-3-Clause
+https://github.com/onnx/models/tree/main/validated/vision/style_transfer/fast_neural_style
+内置模型许可、版权声明和来源见 docs/licenses/THIRD_PARTY_NOTICES.md，分发时请保留该目录中的两份许可全文和声明。
+沙盒测试片使用 FFmpeg 的 testsrc2、smptebars 与单频测试音合成，无外部影视素材。
+模型服务器、其大型权重和云端服务未打包。详细版本见 requirements.txt。

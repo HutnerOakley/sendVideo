@@ -1,0 +1,62 @@
+# Local Python environments, editor preferences and caches
+/.venv/
+/venv/
+/env/
+.idea/
+.vscode/
+.vs/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Build products, downloaded wheels, scratch files and runtime data
+/dist/
+/build/
+/work/
+/projects/
+/selftest/
+/logs/
+/backups/
+*.spec
+*.log
+*.tmp
+settings.json
+settings.*.json
+settings_*.json
+*.bak
+*.old
+*.swp
+
+# Only the bundled demo and workflow templates belong in Git.
+/examples/*
+!/examples/测试片.mp4
+!/examples/测试片.srt
+/workflows/*
+!/workflows/image.json
+!/workflows/video.json
+
+# Credentials and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Keep the two bundled model resources. Other local weights stay private.
+/models/*
+!/models/mosaic-9.onnx
+!/models/vosk-model-small-cn-0.22/
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
