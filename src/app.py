@@ -534,14 +534,6 @@ class Config(Management,QDialog):
         if not self.busy:
             super().reject()
 
-class Timeline(QListWidget):
-    def resizeEvent(self,event):
-        super().resizeEvent(event)
-        width=max(30,min(82,self.viewport().width()-82))
-        if width!=self.iconSize().width():
-            self.setIconSize(QSize(width,48))
-
-
 class Choice(QWidget):
     """A small, keyboard accessible exclusive choice."""
     currentIndexChanged=Signal(int)
@@ -572,447 +564,11 @@ class Choice(QWidget):
         self.items[i].setChecked(True)
 
 
-STEPS={"analysis":"解析角色与动作","assets":"生成素材定稿","frames":"绘制分镜首帧",
-       "video":"生成视频","export":"合成导出"}
-VIDEO_TYPES=(".mp4",".mov",".mkv",".avi",".webm",".m4v")
-AI_INPUTS={"analysis":["vision"],"assets":["image"],"frames":["image"],
-           "video":["image","video"],"one":["image","video"],"all":list(STAGES)}
+from workbench import Workbench
 
-def view_page(content,title,hint,fn):
-    page=QStackedWidget()
-    empty=QWidget()
-    stack=QVBoxLayout(empty)
-    stack.addStretch()
-    for text,name in [(title,"heading"),(hint,"hint")]:
-        line=label(text,name)
-        line.setAlignment(Qt.AlignCenter)
-        stack.addWidget(line)
-    action=button("选择视频",fn)
-    stack.addLayout(row(None,action,None))
-    stack.addStretch()
-    page.addWidget(empty)
-    scroll=QScrollArea()
-    scroll.setFrameShape(QFrame.NoFrame)
-    scroll.setWidgetResizable(True)
-    scroll.setWidget(content)
-    page.addWidget(scroll)
-    return page,action
-
-class Studio(QMainWindow):
+class Studio(Workbench):
     def __init__(self):
-        super().__init__()
-        self.setWindowTitle("映绘  ·  SendVideo   |   漫剧工作台  V0.5")
-        screen=self.screen().availableGeometry()
-        self.resize(min(1320,screen.width()-32),min(888,screen.height()-64))
-        self.setAcceptDrops(True)
-        self.p=self.folder=self.worker=None
-        self.retry=self.output=None
-        self.running=self.phase=""
-        self.pausing=False
-        self.connection_issue=False
-        self.keys={}
-        self.config_file=ROOT/"settings.json"
-        data=json.loads(self.config_file.read_text("utf8")) if self.config_file.exists() else {}
-        self.cfg=load_settings(data)
-        self.timer=QTimer(self)
-        self.timer.timeout.connect(self.tick)
-        self.cap=None
-        self.current=-1
-        self.loading=False
-        self.save_timer=QTimer(self)
-        self.save_timer.setSingleShot(True)
-        self.save_timer.timeout.connect(self.save)
-        shell=QWidget()
-        self.pages_stack=QStackedWidget()
-        self.pages_stack.addWidget(shell)
-        self.setCentralWidget(self.pages_stack)
-        self.original=None
-        main=QVBoxLayout(shell)
-        main.setContentsMargins(14,10,14,9)
-        self.open_btn=button("打开项目",self.open_project)
-        self.import_btn=button("导入视频",self.choose,True)
-        self.settings_btn=button("引擎设置",self.settings)
-        self.novel_btn=button("AI 原创",self.show_original)
-        badge=label("  ●  AI 翻拍  ")
-        badge.setStyleSheet("background:#443779;color:#eeeaff;border-radius:7px;padding:9px;font-weight:bold")
-        main.addLayout(row(label("映绘  /  SendVideo","brand"),badge,self.novel_btn,None,self.open_btn,self.import_btn,
-                           self.settings_btn,button("使用说明",lambda:os.startfile(ROOT/"使用说明.txt"))))
-        self.body=QSplitter()
-        self.body.setHandleWidth(10)
-        self.body.setChildrenCollapsible(False)
-        self.body.setMinimumSize(776,304)
-        workspace=QScrollArea()
-        workspace.setFrameShape(QFrame.NoFrame)
-        workspace.setWidgetResizable(True)
-        workspace.setWidget(self.body)
-        main.addWidget(workspace,1)
-        left=QWidget()
-        left.setMinimumWidth(134)
-        l=QVBoxLayout(left)
-        l.setContentsMargins(0,0,0,0)
-        self.info=label("等待导入视频")
-        self.list=Timeline()
-        self.list.setIconSize(QSize(74,48))
-        self.list.currentRowChanged.connect(self.selected)
-        l.addWidget(label("分镜时间线","heading"))
-        l.addWidget(self.info)
-        self.guide=QFrame()
-        self.guide.setObjectName("guide")
-        guide=QVBoxLayout(self.guide)
-        guide.setContentsMargins(9,13,9,13)
-        guide.addWidget(label("开始创作","heading"))
-        for n,text in enumerate(["选择画风画幅","导入自动切镜","校对镜头台词","翻拍或导出"],1):
-            guide.addWidget(label(f"0{n}   {text}"))
-        guide.addStretch()
-        l.addWidget(self.guide,1)
-        l.addWidget(self.list,1)
-        self.directory=button("打开项目目录",self.open_dir)
-        self.demo=button("体验示例视频",lambda:self.import_file(ROOT/"examples/测试片.mp4"))
-        l.addWidget(self.directory)
-        l.addWidget(self.demo)
-        self.body.addWidget(left)
-
-        self.center=QWidget()
-        self.center.setMinimumWidth(370)
-        c=QVBoxLayout(self.center)
-        c.setContentsMargins(0,0,0,0)
-        self.view=combo(["原片关键帧","离线风格预览","上次 AI 分镜图","上次 AI 片段"])
-        self.view.currentIndexChanged.connect(self.show_frame)
-        self.play=button("播放本镜",self.toggle)
-        self.canvas=label("")
-        self.canvas.setWordWrap(False)
-        c.addLayout(row(label("监看","heading"),None,self.canvas,self.view,self.play))
-        self.drop=button("",self.choose)
-        self.drop.setObjectName("drop")
-        self.drop.setAccessibleName("选择本地视频")
-        self.drop.setCursor(Qt.PointingHandCursor)
-        self.drop.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Expanding)
-        upload=QVBoxLayout(self.drop)
-        upload.setSpacing(6)
-        upload.addStretch()
-        for text,kind in [("＋","plus"),("点击选择视频，或拖放到这里","uploadTitle"),
-                          ("MP4    MOV    MKV    AVI    WebM    M4V","hint")]:
-            line=QLabel(text)
-            line.setObjectName(kind)
-            line.setAlignment(Qt.AlignCenter)
-            line.setAttribute(Qt.WA_TransparentForMouseEvents)
-            upload.addWidget(line)
-        upload.addStretch()
-        self.monitor=Preview("")
-        self.monitor.setAlignment(Qt.AlignCenter)
-        self.monitor.setObjectName("monitor")
-        self.monitor.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
-        self.viewport=QStackedWidget()
-        self.viewport.addWidget(self.drop)
-        self.viewport.addWidget(self.monitor)
-        self.viewport.setMinimumHeight(112)
-        c.addWidget(self.viewport,5)
-
-        self.tabs=QTabWidget()
-        c.addWidget(self.tabs,4)
-        tab=QWidget()
-        layout=QVBoxLayout(tab)
-        layout.setContentsMargins(3,8,3,2)
-        self.note=QPlainTextEdit()
-        self.note.setPlaceholderText("镜头指令，例如：切至女主近景，缓慢推近，停在她接信的动作。")
-        self.prompt=QPlainTextEdit()
-        self.prompt.setReadOnly(True)
-        self.prompt.setPlaceholderText("合成提示词将显示在这里")
-        self.note.textChanged.connect(self.edit)
-        layout.addWidget(self.note,2)
-        layout.addWidget(self.prompt,3)
-        self.motion=QCheckBox("跟随原动作 · 百炼")
-        self.motion.toggled.connect(self.edit)
-        self.motion.setToolTip("仅支持百炼视频引擎。选中后会在确认生成时上传当前镜头的无声片段。")
-        self.add_btn=button("添加关联素材",self.add_asset)
-        self.redo_btn=button("重做本镜",self.redo)
-        layout.addLayout(row(self.add_btn,self.motion,None,self.redo_btn))
-        mat=QWidget()
-        matbox=QHBoxLayout(mat)
-        matbox.setContentsMargins(3,8,3,2)
-        self.assets=QListWidget()
-        self.assets.setMaximumWidth(190)
-        self.assets.currentRowChanged.connect(self.show_asset)
-        matbox.addWidget(self.assets,1)
-        right=QVBoxLayout()
-        matbox.addLayout(right,2)
-        self.refpic=label("解析或手动添加人物、场景、道具")
-        self.refpic.setAlignment(Qt.AlignCenter)
-        self.orig=label("")
-        self.replace=QLineEdit()
-        self.replace.setPlaceholderText("新名字与造型，留空沿用原设定")
-        self.replace.textEdited.connect(self.replace_asset)
-        self.replace.editingFinished.connect(self.show_asset)
-        right.addWidget(self.refpic,1)
-        right.addWidget(self.orig)
-        right.addWidget(self.replace)
-        self.asset_actions=[button("导入定稿",self.set_reference),button("重置定稿",self.clear_reference),button("关联 / 取消",self.link)]
-        right.addLayout(row(*self.asset_actions))
-        self.subs=QTableWidget(0,3)
-        self.subs.setHorizontalHeaderLabels(["开始","结束","字幕文字 · 双击修改"])
-        self.subs.horizontalHeader().setStretchLastSection(True)
-        self.subs.itemChanged.connect(self.change_sub)
-        self.pages=[]
-        self.empty_buttons=[]
-        for widget,title,empty,hint in [
-            (tab,"分镜与提示词","还没有分镜","导入后自动切镜，在这里查看和修改每个镜头的指令。"),
-            (mat,"素材库","还没有人物、场景或道具","导入后可手动添加，也可让 AI 从分镜中识别。"),
-            (self.subs,"字幕校对","还没有字幕","导入时优先读取同名 SRT，没有字幕时尝试识别普通话。")]:
-            page,action=view_page(widget,empty,hint,self.choose)
-            self.tabs.addTab(page,title)
-            self.pages.append(page)
-            self.empty_buttons.append(action)
-        self.body.addWidget(self.center)
-
-        side=QWidget()
-        side.setMinimumWidth(246)
-        panel_layout=QVBoxLayout(side)
-        panel_layout.setContentsMargins(0,0,0,0)
-        self.scroll=QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.NoFrame)
-        panel=QWidget()
-        self.scroll.setWidget(panel)
-        panel_layout.addWidget(self.scroll)
-        controls=QVBoxLayout(panel)
-        controls.setContentsMargins(2,0,4,0)
-        controls.setSpacing(7)
-        self.route=label("")
-        self.style=combo(STYLES)
-        self.ratio=Choice({"9:16":"9:16  竖屏","16:9":"16:9  横屏"})
-        self.quality=Choice({"720P":"720P  高清","1080P":"1080P  全高清"})
-        self.crop=QCheckBox("居中裁切（默认完整留边）")
-        self.extra=QLineEdit()
-        self.extra.setPlaceholderText("补充全片画风或重拍要求")
-        self.options=[self.style,self.extra,self.ratio,self.quality,self.crop]
-        controls.addWidget(label("01   画面设定","heading"))
-        for field in self.options:
-            controls.addWidget(field)
-        controls.addWidget(label("02   AI 翻拍","heading"))
-        controls.addWidget(self.route)
-        self.steps={}
-        for i,(stage,text) in enumerate(STEPS.items(),1):
-            b=button("",lambda k=stage:self.step_clicked(k))
-            b.setObjectName("step")
-            self.steps[stage]=b
-            controls.addWidget(b)
-        controls.addWidget(label("03   离线处理","heading"))
-        self.filter_btn=button("保留原动作 · 导出滤镜版",self.offline)
-        controls.addWidget(self.filter_btn)
-        controls.addWidget(label("在本机处理，不替换角色。两种导出均保留原声。"))
-        controls.addStretch()
-        self.main_action=button("",self.primary,True)
-        self.main_action.setMinimumHeight(42)
-        panel_layout.addWidget(self.main_action)
-        self.body.addWidget(side)
-        self.body.setSizes([205,752,295])
-        self.style.currentIndexChanged.connect(self.edit)
-        self.ratio.currentIndexChanged.connect(self.edit)
-        self.quality.currentIndexChanged.connect(self.edit)
-        self.extra.textEdited.connect(self.edit)
-        self.crop.toggled.connect(self.edit)
-        self.status=QLabel("就绪  ·  可以先选画风和画幅，也可以直接导入视频")
-        self.status.setObjectName("hint")
-        self.status.setTextFormat(Qt.PlainText)
-        self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
-        self.bar=QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setValue(0)
-        self.percent=QLabel("")
-        self.stop=button("暂停任务",self.interrupt)
-        self.stop.setFixedWidth(106)
-        main.addWidget(self.bar)
-        footer=row(self.status,self.percent,self.stop)
-        footer.setStretch(0,1)
-        main.addLayout(footer)
-        self.refresh_route()
-        self.refresh_ui()
-
-    def preset(self):
-        return dict(style=self.style.currentText(),ratio=self.ratio.currentText(),
-                    quality=self.quality.currentText(),crop=self.crop.isChecked(),extra=self.extra.text().strip())
-
-    def refresh_ui(self):
-        ready=bool(self.p)
-        busy=bool(self.worker)
-        for widget in [self.novel_btn,self.open_btn,self.import_btn,self.drop,self.demo,*self.options,*self.empty_buttons]:
-            widget.setEnabled(not busy)
-        self.viewport.setCurrentIndex(int(ready))
-        self.guide.setVisible(not ready)
-        self.demo.setVisible(not ready)
-        self.directory.setVisible(ready)
-        self.list.setVisible(ready)
-        self.play.setVisible(ready)
-        self.view.setVisible(ready)
-        for i,page in enumerate(self.pages):
-            page.setCurrentIndex(int(ready and (i!=2 or bool(self.p["captions"]))))
-        self.empty_buttons[2].setText("导入其他视频" if ready else "选择视频")
-        self.note.setReadOnly(busy)
-        self.replace.setReadOnly(busy)
-        self.subs.setEditTriggers(QTableWidget.NoEditTriggers if busy else QTableWidget.DoubleClicked|QTableWidget.EditKeyPressed)
-        for widget in (self.add_btn,self.redo_btn,self.motion):
-            widget.setEnabled(ready and not busy)
-        for b in self.asset_actions:
-            b.setEnabled(bool(self.asset()) and not busy)
-        self.stop.setVisible(busy)
-        self.stop.setText("正在暂停…" if self.pausing else "暂停任务")
-        self.stop.setEnabled(busy and not self.pausing)
-        self.settings_btn.setText("查看引擎" if busy else "引擎设置")
-        self.filter_btn.setEnabled(not busy)
-        self.filter_btn.setText("保留原动作 · 导出滤镜版" if ready else "导入视频后使用滤镜")
-        self.canvas.setText(self.ratio.currentText()+"   ·   "+self.quality.currentText())
-        self.update_steps()
-
-    def update_steps(self):
-        p=self.p
-        shots=p["shots"] if p else []
-        names={name for s in shots for name in s["assets"]}
-        assets=[p["assets"][name] for name in names]
-        complete={
-            "analysis":sum(bool(s.get("analyzed")) for s in shots),
-            "assets":sum(bool(a.get("file") or a["ref"]) for a in assets),
-            "frames":sum(bool(s.get("frame")) for s in shots),
-            "video":sum(bool(s.get("clip")) for s in shots),
-            "export":int(bool(self.output and self.output[1]=="ai"))
-        }
-        for i,(stage,b) in enumerate(self.steps.items(),1):
-            n=complete[stage]
-            count=len(assets) if stage=="assets" else 1 if stage=="export" else len(shots)
-            state=""
-            if self.worker and self.phase==stage:
-                state="working"
-                text="正在暂停" if self.pausing else "进行中"
-            elif self.retry and self.retry[2]==stage:
-                state="warn"
-                text="已暂停" if self.retry[3] else "未完成"
-            elif not p:
-                text="待导入"
-            elif stage=="assets" and not count and complete["analysis"]==len(shots):
-                text="无需生成"
-                state="done"
-            elif n and n==count:
-                text="已完成"
-                state="done"
-            elif n:
-                text=f"{n}/{count}"
-            else:
-                text="待处理"
-            b.setText(("✓" if state=="done" else str(i))+"    "+STEPS[stage]+"     ·    "+text)
-            b.setEnabled(not self.worker and bool(p))
-            b.setToolTip("请先导入视频" if not p else "任务进行中，请浏览已生成内容" if self.worker else STEPS[stage])
-            b.setProperty("state",state)
-            b.style().polish(b)
-        problem=self.config_issue()
-        mode=""
-        if self.worker:
-            text=("正在暂停…" if self.pausing else ("正在导入" if self.running=="import" else "处理中")+"  "+self.percent.text())
-        elif self.retry:
-            text="继续任务" if self.retry[3] else "重试未完成的任务"
-            mode="warn" if self.retry[3] else "failed"
-            if self.connection_issue:
-                text="检查引擎连接"
-        elif not p:
-            text="导入视频开始翻拍"
-        elif self.output:
-            text="查看成片"
-            mode="done"
-        elif self.connection_issue:
-            text="检查引擎连接"
-            mode="failed"
-        elif problem:
-            text="配置 AI 引擎"
-            mode="warn"
-        else:
-            text="一键 AI 翻拍"
-        self.main_action.setText(text)
-        self.main_action.setEnabled(not self.worker)
-        self.main_action.setToolTip(problem if text=="配置 AI 引擎" else text)
-        self.main_action.setProperty("state",mode)
-        self.main_action.style().polish(self.main_action)
-
-    def config_issue(self):
-        tracking=bool(self.p and any(s.get("motion") for s in self.p["shots"]))
-        stages=needed(self.cfg,STAGES,tracking)
-        try:
-            validate(self.cfg,stages)
-        except ValueError as exc:
-            return str(exc)
-        for stage in stages:
-            key=selection(self.cfg,stage)[0]
-            if protocol(self.cfg,key) in ("cloud","ark") and not self.keys.get(key):
-                return "请填写"+services(self.cfg)[key]+" API Key"
-        return ""
-
-    def primary(self):
-        if self.worker:
-            return
-        if self.connection_issue and (self.retry or self.p) and not self.output:
-            self.settings()
-        elif self.retry:
-            stage,target,_,_=self.retry
-            if stage=="import":
-                self.import_file(target)
-            elif stage=="offline":
-                self.offline()
-            elif stage=="export":
-                self.combine()
-            else:
-                self.ai(stage,target,resume=True)
-        elif not self.p:
-            self.choose()
-        elif self.output:
-            path=self.output[0]
-            if path.is_file():
-                os.startfile(path)
-            else:
-                self.output=None
-                self.update_steps()
-                self.status.setText("成片已移动，请重新导出。")
-        elif self.config_issue():
-            self.status.setText(self.config_issue())
-            self.settings()
-        else:
-            self.ai("all")
-
-    def step_clicked(self,stage):
-        if not self.p or self.worker:
-            return
-        if stage=="export":
-            self.combine()
-        elif stage=="assets" and not any(s["assets"] for s in self.p["shots"]):
-            self.tabs.setCurrentIndex(1)
-            self.status.setText("请先解析角色与动作，或在分镜页添加关联素材。")
-            QMessageBox.information(self,"还没有素材","先点击「解析角色与动作」，或在分镜页手动添加关联素材。")
-        elif stage=="analysis" and all(s.get("analyzed") for s in self.p["shots"]):
-            self.tabs.setCurrentIndex(1)
-            self.status.setText("分镜解析已完成，可在素材库检查关联。")
-        else:
-            self.ai(stage)
-
-    def combine(self):
-        if not self.p or self.worker:
-            return
-        clips=[]
-        for i,s in enumerate(self.p["shots"]):
-            clip=self.folder/s.get("clip","")
-            if not clip.is_file():
-                self.list.setCurrentRow(i)
-                QMessageBox.information(self,"片段未齐",f"第 {i+1} 镜还没有可用视频，请先生成视频。")
-                return
-            clips.append((clip,s["b"]-s["a"]))
-        self.start(lambda report:export(self.folder,self.p,clips,report),self.done_export,"export")
-
-    def refresh_route(self):
-        labels=SLOTS if self.cfg["advanced"] else STAGES
-        lines=[MODES[self.cfg["mode"]]+(" · 高级配置" if self.cfg["advanced"] else "")]
-        details=[]
-        for k in active_slots(self.cfg):
-            provider,mid=selection(self.cfg,k)
-            name=LOCAL[base_stage(k)] if provider=="local" else services(self.cfg)[provider]
-            lines.append(labels[k]+"  ·  "+name)
-            details.append(labels[k]+" · "+mid)
-        self.route.setText("\n".join(lines))
-        self.route.setToolTip("\n".join(details))
+        super().__init__(ROOT,Choice)
 
     def settings(self):
         dlg=Config(self)
@@ -1030,61 +586,14 @@ class Studio(QMainWindow):
             self.cfg,self.keys=dlg.values()
             save_json(self.config_file,self.cfg)
             self.connection_issue=any("未通过" in w.text() for w in dlg.states.values())
-            self.refresh_route()
-            self.update_steps()
-
-    def choose(self):
-        if self.worker:
-            return
-        file,_=QFileDialog.getOpenFileName(self,"导入视频","","视频 (*.mp4 *.mov *.mkv *.avi *.webm *.m4v)")
-        if file:
-            self.import_file(file)
-
-    def highlight_drop(self,active):
-        self.drop.setProperty("drag",active)
-        self.drop.style().polish(self.drop)
-        self.drop.update()
-
-    def dragEnterEvent(self,e):
-        if e.mimeData().hasUrls() and not self.worker:
-            self.highlight_drop(True)
-            e.acceptProposedAction()
-
-    def dragLeaveEvent(self,e):
-        self.highlight_drop(False)
-        e.accept()
-
-    def dropEvent(self,e):
-        self.highlight_drop(False)
-        if not self.worker and e.mimeData().hasUrls():
-            urls=e.mimeData().urls()
-            if len(urls)!=1 or not urls[0].isLocalFile():
-                self.status.setText("请一次拖入一个本地视频文件。")
-                return
-            e.acceptProposedAction()
-            self.import_file(urls[0].toLocalFile())
-
-    def import_file(self,file):
-        if self.worker:
-            return
-        if Path(file).suffix.lower() in EXT:
-            self.show_original()
-            self.original.import_file(Path(file))
-            return
-        if not Path(file).is_file() or Path(file).suffix.lower() not in VIDEO_TYPES:
-            self.status.setText("无法导入 · 请选择 MP4、MOV、MKV、AVI、WebM 或 M4V 视频。")
-            return
-        options=self.preset()
-        dest=ROOT/"projects"/(datetime.now().strftime("%Y%m%d_%H%M%S_")+uuid.uuid4().hex[:5])
-        self.start(lambda report:scan(file,dest,report,options),lambda p:self.load(dest,p),"import",file)
-
-    def open_dir(self):
-        os.startfile(self.folder)
+            self.refresh()
 
     def show_original(self,folder=None):
         if self.worker:
             return
+        self.leave_delivery()
         self.stop_play()
+        self.preview.media.pause()
         self.save()
         if not self.original:
             self.original=Original(self,ROOT)
@@ -1092,463 +601,6 @@ class Studio(QMainWindow):
         if folder:
             self.original.open_folder(folder)
         self.pages_stack.setCurrentWidget(self.original)
-
-    def open_project(self):
-        file,_=QFileDialog.getOpenFileName(self,"打开项目",str(ROOT/"projects"),"项目 (project.json)")
-        if not file:
-            return
-        try:
-            self.save()
-            p=json.loads(Path(file).read_text("utf8"))
-            if p.get("type")=="novel_original":
-                self.show_original(Path(file).parent)
-                return
-            if not p.get("shots") or not (Path(file).parent/"source.mp4").exists():
-                raise ValueError("项目缺少分镜或源画面")
-            if not Path(p["original"]).is_file():
-                src,_=QFileDialog.getOpenFileName(self,"重新指定原视频以保留音轨")
-                if not src:
-                    return
-                p["original"]=src
-            self.load(Path(file).parent,p)
-        except Exception as exc:
-            QMessageBox.warning(self,"项目无法打开",str(exc))
-
-    def load(self,folder,p):
-        self.stop_play()
-        self.loading=True
-        self.save_timer.stop()
-        self.assets.clear()
-        self.folder,self.p=folder,p
-        self.retry=self.output=None
-        self.bar.setValue(0)
-        self.percent.clear()
-        self.setWindowTitle("映绘  V0.5  /  "+Path(p["original"]).name)
-        self.status.setText("已载入项目 · 可先校对字幕，或直接预览离线画风")
-        self.status.setToolTip("")
-        self.info.setText(f'{len(p["shots"])} 镜  ·  {p["frames"]/FPS:.1f} 秒\n{p["subtitle_source"]}')
-        self.list.clear()
-        for i,s in enumerate(p["shots"]):
-            icon=QIcon(str(folder/f"{i}_1.jpg"))
-            self.list.addItem(QListWidgetItem(icon,f'{i+1:02}   {(s["b"]-s["a"])/FPS:.1f}s\n{timecode(round(s["a"]/FPS*1000))[3:8]}'))
-        self.style.setCurrentText(p["style"])
-        self.ratio.setCurrentText(p["ratio"])
-        self.quality.setCurrentText(p["quality"])
-        self.extra.setText(p["extra"])
-        self.crop.setChecked(p["crop"])
-        self.subs.setRowCount(len(p["captions"]))
-        for i,(a,b,t) in enumerate(p["captions"]):
-            for j,value in enumerate([timecode(a),timecode(b),t]):
-                item=QTableWidgetItem(value)
-                if j<2:
-                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                self.subs.setItem(i,j,item)
-        self.view.setCurrentIndex(0)
-        self.tabs.setCurrentIndex(0)
-        self.loading=False
-        self.list.setCurrentRow(0)
-        self.update_assets()
-        self.refresh_ui()
-        QTimer.singleShot(0,self.show_frame)
-
-    def selected(self,i):
-        if self.loading or i<0:
-            return
-        self.current=i
-        self.loading=True
-        self.note.setPlainText(self.p["shots"][i]["note"])
-        self.motion.setChecked(self.p["shots"][i].get("motion",False))
-        self.loading=False
-        self.sync_prompt()
-        self.show_frame()
-        self.show_asset()
-
-    def sync_prompt(self):
-        shot=self.p["shots"][self.current]
-        self.prompt.setPlainText(shot.get("optimized") or prompt_for(self.p,shot))
-
-    def invalidate(self,indices,frames=True):
-        for i in indices:
-            shot=self.p["shots"][i]
-            if frames:
-                shot.pop("frame",None)
-                shot.pop("optimized",None)
-                shot.pop("opt_key",None)
-            shot.pop("clip",None)
-        self.output=None
-        self.retry=None
-
-    def edit(self,*args):
-        if self.loading or self.worker:
-            return
-        options=self.preset()
-        self.canvas.setText(options["ratio"]+"   ·   "+options["quality"])
-        if not self.p:
-            self.status.setText("已预选  ·  "+options["style"]+"   /   "+options["ratio"]+"   /   "+options["quality"]+"，导入后自动应用。")
-            return
-        changes={k for k,v in options.items() if self.p[k]!=v}
-        self.p.update(options)
-        s=self.p["shots"][self.current]
-        if changes:
-            self.invalidate(range(len(self.p["shots"])),changes!={"quality"})
-            if changes & {"style","extra"}:
-                for a in self.p["assets"].values():
-                    if not a["ref"]:
-                        a.pop("file",None)
-        note=self.note.toPlainText().strip()
-        if s["note"]!=note:
-            s["note"]=note
-            self.invalidate([self.current])
-        if self.motion.isChecked()!=s.get("motion",False):
-            self.invalidate([self.current],False)
-        s["motion"]=self.motion.isChecked()
-        self.sync_prompt()
-        self.save_timer.start(300)
-        self.update_steps()
-        if changes & {"ratio","crop","style"}:
-            if self.view.currentIndex()!=1:
-                self.view.setCurrentIndex(1)
-                return
-        if not self.timer.isActive() and self.view.currentIndex()!=0:
-            self.show_frame()
-
-    def save(self):
-        self.save_timer.stop()
-        if self.p and not self.worker:
-            save_json(self.folder/"project.json",self.p)
-
-    def change_sub(self,item):
-        if self.loading or self.worker or item.column()!=2:
-            return
-        self.p["captions"][item.row()][2]=item.text()
-        for i,s in enumerate(self.p["shots"]):
-            dialog=" ".join(t for a,b,t in self.p["captions"] if a*FPS<s["b"]*1000 and b*FPS>s["a"]*1000)
-            if s["dialog"]!=dialog:
-                s["dialog"]=dialog
-                self.invalidate([i])
-        self.edit()
-
-    def update_assets(self):
-        self.assets.clear()
-        for name,a in self.p["assets"].items():
-            item=QListWidgetItem(a["kind"]+" · "+name)
-            item.setData(Qt.UserRole,name)
-            self.assets.addItem(item)
-        self.assets.setCurrentRow(0)
-        self.show_asset()
-
-    def asset(self):
-        it=self.assets.currentItem()
-        if it:
-            return self.p["assets"][it.data(Qt.UserRole)]
-
-    def show_asset(self,*args):
-        a=self.asset()
-        self.replace.setEnabled(bool(a))
-        for b in self.asset_actions:
-            b.setEnabled(bool(a) and not self.worker)
-        self.replace.setText(a["replace"] if a else "")
-        if not a:
-            self.orig.clear()
-            self.refpic.setText("请先 AI 解析或手动添加素材")
-            return
-        name=self.assets.currentItem().data(Qt.UserRole)
-        used=name in self.p["shots"][self.current]["assets"]
-        self.orig.setText(("已关联本镜 · " if used else "未关联本镜 · ")+a["desc"][:68])
-        path=self.folder/(a["ref"] or a.get("file") or f'{a["shot"]}_1.jpg')
-        self.refpic.setPixmap(QPixmap(str(path)).scaled(220,96,Qt.KeepAspectRatio,Qt.SmoothTransformation))
-
-    def add_asset(self):
-        kind,ok=QInputDialog.getItem(self,"添加素材","素材类别",["人物","场景","道具"],0,False)
-        if not ok:
-            return
-        name,ok=QInputDialog.getText(self,"添加素材","原片中的名称或外形描述")
-        name=name.strip()
-        if not ok or not name:
-            return
-        self.p["assets"].setdefault(name,dict(kind=kind,desc=name,replace="",shot=self.current,ref="",revision=0))
-        names=self.p["shots"][self.current]["assets"]
-        if name not in names:
-            names.append(name)
-            self.invalidate([self.current])
-        self.update_assets()
-        self.assets.setCurrentRow(list(self.p["assets"]).index(name))
-        self.tabs.setCurrentIndex(1)
-        self.edit()
-
-    def link(self):
-        if self.asset():
-            name=self.assets.currentItem().data(Qt.UserRole)
-            names=self.p["shots"][self.current]["assets"]
-            names.remove(name) if name in names else names.append(name)
-            self.invalidate([self.current])
-            self.edit()
-            self.show_asset()
-
-    def invalidate_asset(self):
-        name=self.assets.currentItem().data(Qt.UserRole)
-        self.invalidate(i for i,s in enumerate(self.p["shots"]) if name in s["assets"])
-
-    def replace_asset(self,text):
-        if a:=self.asset():
-            self.invalidate_asset()
-            a["replace"]=text.strip()
-            a.pop("file",None)
-            self.edit()
-
-    def set_reference(self):
-        if a:=self.asset():
-            path,_=QFileDialog.getOpenFileName(self,"选择定稿图","","图片 (*.jpg *.png *.jpeg *.webp)")
-            if path:
-                file="ref_"+uuid.uuid4().hex[:12]+".jpg"
-                put_img(self.folder/file,read_img(path))
-                self.invalidate_asset()
-                a["ref"]=file
-                self.edit()
-                self.show_asset()
-
-    def clear_reference(self):
-        if a:=self.asset():
-            self.invalidate_asset()
-            a["revision"]+=1
-            a["ref"]=""
-            a.pop("file",None)
-            self.edit()
-            self.show_asset()
-
-    def stop_play(self):
-        self.timer.stop()
-        self.play.setText("播放本镜")
-        if self.cap is not None:
-            self.cap.release()
-            self.cap=None
-
-    def display(self,im):
-        if self.view.currentIndex()==1:
-            im=render_filter(im,self.p["style"])
-            w,h=(640,360) if self.p["ratio"]=="16:9" else (360,640)
-            im=fit(im,w,h,self.p["crop"])
-        self.monitor.show_image(im)
-
-    def show_frame(self,*args):
-        self.stop_play()
-        if self.loading or not self.p:
-            return
-        s=self.p["shots"][self.current]
-        index=self.view.currentIndex()
-        path=self.folder/(s.get("frame" if index==2 else "clip","") if index>=2 else f"{self.current}_1.jpg")
-        self.play.setEnabled(index!=2 and path.is_file())
-        if not path.is_file():
-            self.monitor.setText("当前镜头尚未生成，请先运行对应步骤")
-            return
-        if index==3:
-            cap=cv2.VideoCapture(str(path))
-            ok,im=cap.read()
-            cap.release()
-            if ok:
-                self.display(im)
-        else:
-            self.display(read_img(path))
-
-    def toggle(self):
-        if self.timer.isActive():
-            self.stop_play()
-            return
-        s=self.p["shots"][self.current]
-        ai=self.view.currentIndex()==3
-        path=self.folder/(s.get("clip","") if ai else "source.mp4")
-        if not path.is_file():
-            return
-        self.cap=cv2.VideoCapture(str(path))
-        if not ai:
-            self.cap.set(cv2.CAP_PROP_POS_FRAMES,s["a"])
-        self.left=int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT)) if ai else s["b"]-s["a"]
-        self.timer.start(round(1000/(self.cap.get(cv2.CAP_PROP_FPS) or 24)))
-        self.play.setText("停止")
-
-    def tick(self):
-        ok,img=self.cap.read()
-        if self.left<=0 or not ok:
-            self.stop_play()
-        else:
-            self.display(img)
-            self.left-=1
-
-    def start(self,fn,finish,stage,target=None,working=None):
-        if self.worker:
-            return
-        self.stop_play()
-        self.save()
-        self.status.setToolTip("")
-        self.bar.setValue(0)
-        self.percent.setText("0%")
-        self.pausing=False
-        self.running,self.target=stage,target
-        self.phase={"all":"analysis","offline":"offline","one":"frames"}.get(stage,stage)
-        self.retry=None
-        self.output=None
-        self.working=working
-        self.status.setText("正在准备任务…")
-        self.on_done=finish
-        self.worker=Job(fn,self.keys.values())
-        self.worker.progress.connect(self.progress)
-        self.worker.finished.connect(self.finished)
-        self.refresh_ui()
-        self.worker.start()
-
-    def interrupt(self):
-        if not self.worker:
-            return
-        self.pausing=True
-        self.worker.requestInterruption()
-        self.status.setText("将在下一检查点暂停，已提交的生成请求可能仍会计费")
-        self.refresh_ui()
-
-    def refresh_snapshot(self,project):
-        self.p=project
-        chosen=self.assets.currentRow()
-        self.update_assets()
-        if 0<=chosen<self.assets.count():
-            self.assets.setCurrentRow(chosen)
-        self.loading=True
-        self.note.setPlainText(project["shots"][self.current]["note"])
-        self.loading=False
-        self.sync_prompt()
-        if not self.timer.isActive() and self.view.currentIndex()>=2:
-            self.show_frame()
-
-    def progress(self,t,n,phase,snapshot):
-        if not self.worker:
-            return
-        if snapshot is not None:
-            self.refresh_snapshot(snapshot)
-        if phase:
-            self.phase=phase
-        if not self.pausing:
-            self.status.setText(t)
-        n=max(self.bar.value(),min(n,99))
-        self.bar.setValue(n)
-        self.percent.setText(f"{n}%")
-        self.update_steps()
-
-    def finished(self):
-        job,self.worker=self.worker,None
-        self.pausing=False
-        if self.working is not None:
-            self.refresh_snapshot(self.working)
-            self.working=None
-            self.save()
-        if job.error:
-            self.retry=(self.running,self.target,self.phase,job.paused)
-            self.connection_issue=job.connection_error
-            self.status.setText("导入已暂停 · 继续时重新导入" if job.paused and self.running=="import" else
-                                "已暂停 · 点击继续任务" if job.paused else "任务未完成 · 已保留项目进度")
-        else:
-            self.bar.setValue(100)
-            self.percent.setText("100%")
-            self.status.setText("完成  ·  已自动保存")
-        self.refresh_ui()
-        if job.error:
-            if not job.paused:
-                QMessageBox.warning(self,"任务未完成",job.error[:800])
-        else:
-            self.on_done(job.result)
-        self.running=self.phase=""
-        self.update_steps()
-
-    def done_export(self,path):
-        self.output=(path,"filter" if self.running=="offline" else "ai")
-        self.update_steps()
-        self.status.setText("导出成功  ·  "+str(path))
-        self.status.setToolTip(str(path))
-        if QMessageBox.question(self,"导出成功",f"已生成 {path.name}\n打开项目文件夹？")==QMessageBox.Yes:
-            self.open_dir()
-
-    def offline(self):
-        if not self.p:
-            self.choose()
-            return
-        self.start(lambda r:export(self.folder,self.p,[],r),self.done_export,"offline")
-
-    def redo(self):
-        self.ai("one",self.current)
-
-    def ai(self,stage,target=None,resume=False):
-        if self.worker or not self.p:
-            return
-        p,folder=deepcopy(self.p),self.folder
-        shots=[p["shots"][target]] if stage=="one" else p["shots"]
-        tracking="video" in AI_INPUTS[stage] and any(s.get("motion") for s in shots)
-        stages=needed(self.cfg,AI_INPUTS[stage],tracking)
-        try:
-            validate(self.cfg,stages)
-            engine=Engines(self.cfg,self.keys)
-        except ValueError as e:
-            QMessageBox.warning(self,"引擎设置",str(e))
-            return
-        providers=list(dict.fromkeys(selection(self.cfg,k)[0] for k in stages))
-        providers=[k for k in providers if k!="local"]
-        names=services(self.cfg)
-        missing=[names[k] for k in providers if protocol(self.cfg,k) in ("cloud","ark") and not self.keys.get(k)]
-        if missing:
-            QMessageBox.information(self,"需要个人密钥","请在引擎设置中填写 "+"、".join(missing)+" 的 API Key。")
-            self.settings()
-            return
-        msg="本次将调用已选模型，复用已完成的镜头。"
-        if stage=="one":
-            msg=f"将处理第 {target+1} 镜的首帧与视频。"
-        if tracking:
-            msg+="\n已勾选跟随原动作的镜头会上传去除声音的原片片段至百炼临时存储，并调用 "+model_id(self.cfg,"motion")+"，可能按输入和输出时长收费。"
-        if providers:
-            destinations=[names[k]+(" ("+address(self.cfg,k)+")" if address(self.cfg,k) else "") for k in providers]
-            msg+="\n所选服务将接收对应的图片、提示词或对白文字，可能产生费用。\n"+"、".join(destinations)+"。"
-            if "video" in stages and self.cfg["video"]=="cloud" and self.cfg["cloud_vid"]=="wan2.6-i2v-flash" and (not tracking or model_id(self.cfg,"motion")==MOTION):
-                seconds=sum(max(2,(s["b"]-s["a"]+23)//24) for s in shots if not s.get("motion"))
-                edits=sum(max(2,(s["b"]-s["a"])/24) for s in shots if s.get("motion"))
-                cost=seconds*(.15 if p["quality"]=="720P" else .25)+edits*(1.2 if p["quality"]=="720P" else 2)
-                msg+=f"\n全部重新生成时，仅视频步骤约 {cost:.2f} 元，另计图片和解析，实际以服务商为准。"
-        if QMessageBox.question(self,"确认生成",msg+"\n继续吗？",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
-            return
-        def task(report):
-            last=0
-            def advance(t,n,phase="analysis"):
-                nonlocal last
-                now=time.monotonic()
-                snapshot=None
-                if phase!="export" and now-last>=0.5:
-                    snapshot=deepcopy(p)
-                    last=now
-                if stage=="all":
-                    a,b={"analysis":(0,18),"assets":(18,32),"frames":(32,52),"video":(52,90),"export":(90,100)}[phase]
-                elif stage=="analysis" or stage=="assets":
-                    a,b=0,100
-                elif stage=="frames":
-                    a,b=(0,35) if phase=="assets" else (35,100)
-                else:
-                    a,b={"assets":(0,20),"frames":(20,50),"video":(50,100)}[phase]
-                report(t,a+(b-a)*n//100,phase,snapshot)
-            if stage in ("analysis","all"):
-                analyze(p,folder,engine,advance)
-                if stage=="analysis":
-                    return
-            if stage=="one" and not resume:
-                p["shots"][target]["revision"]+=1
-            clips=generate(p,folder,engine,advance,stage,target)
-            if stage=="all":
-                report("正在准备合成",90,"export",deepcopy(p))
-                return export(folder,p,clips,lambda text,value:advance(text,value,"export"))
-        def finish(path):
-            self.sync_prompt()
-            if stage in ("analysis","assets"):
-                self.tabs.setCurrentIndex(1)
-            elif stage=="frames":
-                self.view.setCurrentIndex(2)
-            else:
-                self.view.setCurrentIndex(3)
-                if path:
-                    self.done_export(path)
-            self.show_frame()
-        self.start(task,finish,stage,target,p)
 
     def closeEvent(self,event):
         if self.original:
@@ -1561,8 +613,11 @@ class Studio(QMainWindow):
             event.ignore()
             self.interrupt()
             return
+        self.leave_delivery()
+        self.player.clear()
         self.save()
         self.stop_play()
+        self.preview.clear()
         event.accept()
 
 if __name__=="__main__":
@@ -1587,11 +642,18 @@ if __name__=="__main__":
             studio.setAttribute(Qt.WA_DontShowOnScreen)
             studio.show()
             app.processEvents()
-            assert studio.tabs.isEnabled() and studio.main_action.isEnabled()
+            assert studio.pages.count()==4 and studio.main_action.isEnabled() and studio.drop.isVisible()
             studio.grab().save(str(test/"home.png"))
+            for b in studio.nav.items[1:]:
+                b.click()
+                assert studio.pages.currentIndex()==0 and studio.guide.isVisible()
+            studio.guide.close_btn.click()
             studio.show_original()
             app.processEvents()
             assert studio.original.tabs.count()==4
+            for b in studio.original.nav.items[1:]:
+                b.click()
+                assert studio.original.guide.isVisible() and studio.original.tabs.currentIndex()==0
             studio.original.grab().save(str(test/"original.png"))
             from original import new_project, shot, Production
             original=test/"novel"
@@ -1607,19 +669,123 @@ if __name__=="__main__":
             movie=Production(original,book,studio.cfg,{}, {},lambda *a:None).run("export")
             studio.original.open_folder(original)
             assert studio.original.shots.count()==2 and studio.original.chapters.count()==2
+            studio.original.nav.items[2].click()
+            assert studio.original.tabs.currentIndex()==2
+            assert studio.original.actions["export"].property("stageState")=="done"
+            studio.original.grab().save(str(test/"original-board.png"))
             run("-i",original/movie,"-map","0:v:0","-map","0:a:0","-map","0:s:0","-c","copy","-f","null","-")
             studio.original.back()
-            for i in range(3):
-                studio.tabs.setCurrentIndex(i)
-                assert studio.empty_buttons[i].isVisible()
-            studio.ratio.items[1].click()
-            studio.quality.items[1].click()
+            studio.ratio.setCurrentIndex(2)
+            studio.quality.setCurrentIndex(1)
             p=scan(src,test,lambda *a:None,studio.preset())
             assert len(p["shots"])==2 and len(p["captions"])==2
             studio.load(test,p)
             app.processEvents()
             assert studio.ratio.currentText()=="16:9" and studio.quality.currentText()=="1080P"
-            assert studio.steps["analysis"].isEnabled()
+            preview=studio.preview
+            assert studio.deck.currentWidget()==preview and preview.strip.count()==2
+            assert not preview.screen_area.picture.isNull()
+            studio.grab().save(str(test/"preview.png"))
+            preview.audio.setMuted(True)
+            preview.toggle()
+            deadline=time.monotonic()+10
+            while time.monotonic()<deadline and preview.media.position()<200:
+                app.processEvents()
+                time.sleep(.015)
+            assert preview.media.hasVideo() and preview.media.hasAudio(),preview.media.errorString()
+            assert preview.media.position()>=200 and preview.sink.videoFrame().isValid()
+            preview.media.pause()
+            preview.select(1)
+            app.processEvents()
+            assert preview.media.position()>=1900 and preview.strip.currentRow()==1
+            from remake import asset,variant
+            from asset_tools import detector
+            cascade=Path(cv2.data.haarcascades)/"haarcascade_frontalface_default.xml"
+            assert cascade.is_file() and not detector(str(cascade)).empty()
+            sample_assets={"person":asset("人物","旅人","青色外套",0),
+                           "scene":asset("场景","庭院","雨天",0),
+                           "item":asset("道具","纸伞","蓝色",1)}
+            sample_assets["coat"]=variant(sample_assets["person"],"雨衣")
+            studio.p["assets"]=sample_assets
+            studio.p["shots"][0]["assets"]=["person","scene"]
+            studio.p["shots"][1]["assets"]=["coat","scene","item"]
+            studio.nav.setCurrentIndex(1)
+            for index,key in enumerate(("person","scene","item")):
+                studio.kind.setCurrentIndex(index)
+                app.processEvents()
+                assert studio.assets.count()==1 and studio.asset_key()==key
+                assert not studio.canvas.original.isNull()
+                if index==0:
+                    assert studio.version.count()==2
+                    studio.grab().save(str(test/"assets.png"))
+                    studio.choose_version(1)
+                    assert studio.asset_key()=="coat"
+            studio.nav.setCurrentIndex(0)
+            studio.p["assets"]={}
+            for shot_data in studio.p["shots"]:
+                shot_data["assets"]=[]
+            studio.refresh()
+            studio.nav.setCurrentIndex(2)
+            app.processEvents()
+            assert studio.list.count()==2 and not hasattr(studio,"subs")
+            assert studio.group()==[0] and studio.text_tabs.count()==4
+            studio.list.item(1).setCheckState(Qt.Checked)
+            assert studio.group()==[1]
+            studio.jump_shot(1)
+            studio.seek_to(7)
+            studio.text_tabs.setCurrentIndex(2)
+            assert studio.current==1 and studio.source_index()==55
+            assert not studio.monitor.pixmap().isNull() and studio.editors["video"].toPlainText()
+            studio.film_button.click()
+            assert studio.film.count()==2
+            app.processEvents()
+            studio.grab().save(str(test/"board.png"))
+            studio.mark_visible(False)
+            from prompt_editor import PromptEditor
+            from prompt_rules import TEMPLATES,validate_rule
+            editor=PromptEditor(studio)
+            editor.setAttribute(Qt.WA_DontShowOnScreen)
+            editor.show()
+            assert len(editor.nodes)==35
+            for key,node in editor.nodes.items():
+                validate_rule(key,TEMPLATES[key])
+                editor.tree.setCurrentItem(node)
+                assert editor.preview_box.toPlainText()
+            editor.tree.setCurrentItem(editor.nodes["分镜图片"])
+            app.processEvents()
+            editor.grab().save(str(test/"templates.png"))
+            editor.reject()
+            from delivery import deliver,OUTPUTS
+            import tempfile
+            with tempfile.TemporaryDirectory(dir=test) as sample:
+                assembled=deliver(test,dict(studio.p,quality="720P"),Path(sample)/"剪映素材",list(OUTPUTS),lambda *args:None,True)
+                assert len(list(assembled.rglob("*.mp4")))==4 and not list(assembled.rglob("*.srt"))
+                assert (assembled/"08_剧本资料/分镜清单.xlsx").is_file()
+                run("-i",assembled/"01_完整成片/带原声.mp4","-map","0:a:0","-f","null","-")
+                try:
+                    run("-i",assembled/"01_完整成片/带原声.mp4","-map","0:s:0","-f","null","-")
+                except RuntimeError:
+                    pass
+                else:
+                    raise ValueError("翻拍意外包含字幕轨")
+                studio.auto_cut.setChecked(False)
+                studio.nav.setCurrentIndex(3)
+                studio.player.audio.setMuted(True)
+                studio.display_version(dict(path=str(assembled),version=1,timeline=studio.delivery_id,kind="自测"),True)
+                deadline=time.monotonic()+10
+                while not studio.player.sink.videoFrame().isValid() and time.monotonic()<deadline:
+                    app.processEvents()
+                    time.sleep(.01)
+                assert studio.player.sink.videoFrame().isValid() and studio.player.media.hasAudio()
+                studio.review_tabs.setCurrentIndex(1)
+                studio.player.skip(1)
+                app.processEvents()
+                assert not studio.player.screen.second.isNull()
+                studio.grab().save(str(test/"delivery.png"))
+                studio.player.clear()
+                studio.active_record=None
+                studio.nav.setCurrentIndex(0)
+                app.processEvents()
             dialog=Config(studio)
             dialog.setAttribute(Qt.WA_DontShowOnScreen)
             dialog.show()
@@ -1647,8 +813,9 @@ if __name__=="__main__":
             assert cap.read()[1].shape[:2]==(1280,720)
             assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT))==96
             cap.release()
-            run("-i",out,"-map","0:a:0","-map","0:s:0","-c","copy","-f","null","-")
-            log.write_text("PASS  V0.5 GUI, novel import + reopen + export, presets, 3 modes, 8 slots, providers, model library, workflows, FFmpeg, Vosk, ONNX, 2 shots, 96 frames, 720x1280, audio + subtitles","utf8")
+            run("-i",out,"-map","0:a:0","-c","copy","-f","null","-")
+            assert not out.with_suffix(".srt").exists()
+            log.write_text("PASS  V1.3 GUI, original navigation + guidance, step navigation and import guidance, 35 templates + project preview, delivery playback + comparison, shot board + scopes + timeline, asset desk + variants, original video playback + seek, novel import + reopen + export, presets, 3 modes, 8 slots, providers, model library, workflows, FFmpeg, Vosk, ONNX, 2 shots, 96 frames, 720x1280, remake audio without added subtitles, post-production package","utf8")
         except Exception:
             log.write_text(traceback.format_exc(),"utf8")
             sys.exit(1)

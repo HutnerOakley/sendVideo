@@ -167,7 +167,7 @@ class Engines:
         content.append({"type":"text","text":text})
         provider=self.cfg["vision"]
         body=dict(model=model_id(self.cfg,"vision"),
-                  messages=[dict(role="user",content=content if images else text)],temperature=0.1,max_tokens=1200 if images else 4096)
+                  messages=[dict(role="user",content=content if images else text)],temperature=0.1,max_tokens=1200 if images and not self.cfg.get("_remake_quality") else 4096)
         if provider=="local":
             data=request("POST",self.ollama+"/v1/chat/completions",json=body).json()
         elif provider=="cloud":
@@ -314,6 +314,10 @@ class Engines:
         if stage=="video":
             w,h=(640,352) if w>h else (352,640)
         params={"$prompt":prompt,"$width":w,"$height":h,"$frames":frames,"$seed":seed}
+        if self.cfg.get("_remake_quality") and any("$negative" in node["inputs"].values() for node in graph.values()):
+            positive,_,avoid=prompt.partition("。避免：")
+            negative,_,tail=avoid.partition("。无文字、无字幕、无水印")
+            params.update({"$negative":negative,"$prompt":positive+("。无文字、无字幕、无水印"+tail if avoid else "")})
         if files:
             params.update({"$image":files[0],"$reference":files[-1]})
         for node in graph.values():

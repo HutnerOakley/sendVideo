@@ -22,7 +22,7 @@ from original import Production,read_novel,new_project,load_project,arrange,rout
 from original_ui import Models
 from voice import windows_voice
 from providers import Reply
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QThread,QPoint
 
 BOOK="第一章 纸船\n小路把纸船放入河中。\n第二章 归途\n雨停后，纸船又回到岸边。"
 
@@ -167,6 +167,136 @@ class Novel(unittest.TestCase):
         self.p.update(dub=True,voices={"旁白":"hello","小路":"hello"})
         Production(self.folder,self.p,self.cfg,self.keys,dict(routes={"voice":["custom","tts"]}),lambda *a:None).run("voice")
         self.assertTrue(self.p["shots"][0]["lines"][0][0])
+
+    def workspace(self):
+        studio=app.Studio()
+        studio.setAttribute(app.Qt.WA_DontShowOnScreen)
+        studio.cfg,studio.keys=self.cfg,self.keys
+        studio.show()
+        self.addCleanup(studio.close)
+        studio.novel_btn.click()
+        self.qt.processEvents()
+        return studio.original
+
+    def test_navigation(self):
+        w=self.workspace()
+        for b in w.nav.items[1:]:
+            self.assertIn("创建",b.toolTip())
+            b.click()
+            self.assertTrue(w.guide.isVisible())
+            self.assertEqual(w.tabs.currentIndex(),0)
+            self.assertTrue(w.nav.items[0].isChecked())
+        with patch.object(w,"choose") as choose, patch.object(w,"paste") as paste, patch.object(w,"open_project") as opened:
+            w.guide.primary.click()
+            w.guide.secondary.click()
+            w.open_hint.click()
+            for action in (choose,paste,opened):
+                action.assert_called_once()
+        w.source.setPlainText(BOOK)
+        w.nav.items[2].click()
+        self.assertIn("创建项目",w.guide.primary.text())
+        w.guide.primary.click()
+        self.assertEqual(w.chapters.count(),2)
+        for i in (1,2,3,0):
+            w.nav.items[i].click()
+            self.assertEqual(w.tabs.currentIndex(),i)
+            if i in (1,2):
+                self.assertTrue(w.empty[i].isVisible())
+        self.assertFalse(self.calls)
+        w.nav.items[2].click()
+        w.arrange("新增")
+        w.arrange("新增")
+        w.shots.setCurrentRow(1)
+        w.open_folder(w.folder)
+        self.assertEqual((w.tabs.currentIndex(),w.shots.currentRow()),(2,1))
+
+    def test_stage_guards(self):
+        w=self.workspace()
+        for b in w.actions.values():
+            b.click()
+            self.assertTrue(w.guide.isVisible())
+            self.assertIsNone(w.worker)
+        w.create_book(BOOK)
+        for stage in ("cast","design","board","prompts","voice","image","video","export"):
+            w.actions[stage].click()
+            self.assertIsNone(w.worker)
+            self.assertTrue(w.guide.isVisible())
+        w.arrange("新增")
+        w.actions["video"].click()
+        self.assertIn("提示词",w.guide.message.text())
+        w.motion.setPlainText("船沿河前行")
+        w.actions["video"].click()
+        self.assertIn("首帧",w.guide.message.text())
+        w.direct.setCurrentIndex(1)
+        w.actions["image"].click()
+        self.assertIn("跳过",w.actions["image"].accessibleName())
+        self.assertIn("文生视频",w.guide.message.text())
+        w.studio.keys={}
+        w.actions["video"].click()
+        self.assertIn("引擎设置",w.guide.primary.text())
+        self.assertFalse(self.calls)
+        self.assertIsNone(w.worker)
+
+    def test_failure_and_retry(self):
+        w=self.workspace()
+        w.create_book(BOOK)
+        with patch("original_ui.ask",return_value=False):
+            w.actions["script"].click()
+            self.assertIsNone(w.worker)
+            self.assertFalse(self.calls)
+        with patch.object(Production,"script",side_effect=ConnectionError("断线")),patch.object(app.QMessageBox,"warning"):
+            w.actions["script"].click()
+            self.wait(w)
+        self.assertEqual(w.actions["script"].property("stageState"),"error")
+        self.assertTrue(w.retry.isVisible())
+        self.assertIn("失败",w.nav.items[0].accessibleName())
+        w.retry.click()
+        self.wait(w)
+        self.assertEqual(w.actions["script"].property("stageState"),"done")
+        self.assertFalse(w.retry.isVisible())
+        self.assertFalse(w.p["failures"])
+        w.arrange("新增")
+        w.p["shots"][0].update(clip="missing.mp4",frame="missing.jpg",motion="下雨")
+        w.refresh()
+        w.actions["export"].click()
+        self.assertIn("缺少视频",w.guide.message.text())
+        self.assertIsNone(w.worker)
+        w.resize(1024,620)
+        self.qt.processEvents()
+        self.assertTrue(w.one_click.isVisible())
+        self.assertLess(w.one_click.mapTo(w,QPoint(0,w.one_click.height())).y(),w.height())
+
+    def wait(self,w):
+        end=time.monotonic()+35
+        while w.worker and time.monotonic()<end:
+            self.qt.processEvents()
+            QThread.msleep(5)
+        self.assertIsNone(w.worker)
+
+    def test_progress_and_dependencies(self):
+        w=self.workspace()
+        w.create_book(BOOK)
+        w.p.update(dub=False)
+        with patch.object(app.QMessageBox,"warning") as warning:
+            for step in ("script","cast","design","board","prompts","voice","image","video","export"):
+                w.actions[step].click()
+                self.assertIsNotNone(w.worker,step)
+                w.nav.items[1].click()
+                self.assertIn("切换",w.guide.message.text())
+                self.wait(w)
+                self.assertFalse(warning.called,warning.call_args)
+                self.assertEqual(w.actions[step].property("stageState"),"done")
+        self.assertIn("已导出",w.actions["export"].accessibleName())
+        self.assertIn("视频 0 秒",w.cost.text())
+        w.nav.items[1].click()
+        w.desc.setPlainText("青色外套")
+        self.assertIn("镜",w.guide.message.text())
+        self.assertNotEqual(w.actions["video"].property("stageState"),"done")
+        self.assertTrue(w.shots.item(0).text().startswith("○"))
+        w.nav.items[0].click()
+        w.script.setPlainText("改写本章")
+        self.assertIn("分镜",w.guide.message.text())
+        self.assertIn("待更新",w.nav.items[2].accessibleName())
 
     def test_ui_and_audio(self):
         studio=app.Studio()

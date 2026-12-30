@@ -177,20 +177,31 @@ def route(c,settings,role):
             model="wan2.6-t2v"
     return key,model
 
-def estimate(p,prices):
+def present(folder,name):
+    return bool(name and (folder is None or (Path(name).name==name and (folder/name).is_file())))
+
+def voiced(p,s,folder):
+    return bool(s.get("frames") and "lines" in s and
+                (not p["dub"] or all(present(folder,row[0]) for row in s["lines"])))
+
+def estimate(p,prices,folder=None):
     chapters=p["chapters"]
-    n=len(chapters)
-    future=sum(not c["board"] for c in chapters)
-    count=len(p["shots"])+future*4
-    assets=sum(not a["file"] for a in p["assets"].values())+3*sum(not c["cast"] for c in chapters)
-    calls=sum((not c["summary"])+(not c["script"])+(not c["cast"])+(not c["board"]) for c in chapters)
-    calls+=sum(not s["still"] or not s["motion"] for s in p["shots"])+4*future
-    images=assets+(0 if p["direct"] else count-sum(bool(s["frame"]) for s in p["shots"]))
-    seconds=20*future+sum(max(4,s["seconds"],math.ceil(s.get("frames",0)/FPS)) for s in p["shots"] if not s["clip"])
-    chars=sum(len(s["speech"]) for s in p["shots"])+future*70 if p["dub"] else 0
-    amount=sum(prices.get(k,0)*v for k,v in zip(PRICES,[calls,images,seconds,chars/1000]))
-    return f"{n} 段 · 约 {count} 镜 · 文本 {calls} 次 · 图片 {images} 张\n视频约 {seconds} 秒 · 配音 {chars} 字 · "+(
-        f"约 ¥{amount:.2f}" if any(prices.values()) else "单价未设置")
+    dirty={c["id"] for c in chapters if c.get("dirty")}
+    shots=[s for s in p["shots"] if s["chapter"] not in dirty]
+    future=sum(not c["board"] or c["id"] in dirty for c in chapters)
+    pending_cast=sum(not c["cast"] for c in chapters)
+    assets=sum(not present(folder,a["file"]) for a in p["assets"].values())+3*pending_cast
+    calls=sum(1+int(not c["summary"]) for c in chapters if not c["script"])+pending_cast+future
+    calls+=sum(not s["still"] or not s["motion"] for s in shots)+4*future
+    images=assets+(0 if p["direct"] else 4*future+sum(not present(folder,s["frame"]) for s in shots))
+    seconds=20*future+sum(min(10,max(4,s["seconds"],math.ceil(s.get("frames",0)/FPS)))
+                          for s in shots if not present(folder,s["clip"]))
+    chars=70*future+sum(len(line) for s in shots if not voiced(p,s,folder) for _,line in dialogue(s)) if p["dub"] else 0
+    units=dict(text=calls,pic=images,sec=seconds,tts=chars/1000)
+    amount=sum(prices.get(k,0)*v for k,v in units.items())
+    missing=any(v and not prices.get(k) for k,v in units.items())
+    cost=("已填单价部分" if missing else "预计")+" ¥%.2f"%amount if amount or not missing else "单价未设置"
+    return f"剩余估算 · {cost}\n文本 {calls} 次 · 图片 {images} 张\n视频 {seconds} 秒 · 配音 {chars} 字"
 
 
 def required(value):
@@ -426,6 +437,7 @@ class Production:
             if step not in ("all",stage) or (stage=="image" and p["direct"] and step=="all"):
                 continue
             if stage=="export":
+                self.report(title+" · 开始合成",0)
                 self.assemble()
                 self.save()
                 continue

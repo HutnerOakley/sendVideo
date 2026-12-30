@@ -26,6 +26,24 @@ STYLES = {
     "马赛克 · 神经绘画": "彩色几何镶嵌绘画，多彩碎片与粗线条",
     "电影 · 写实": "写实电影光影，真实材质，自然景深",
 }
+def import_media(report,stage,percent,*args):
+    # Poll only this import's FFmpeg process so cancellation also works on long transcodes.
+    with subprocess.Popen([imageio_ffmpeg.get_ffmpeg_exe(),"-nostdin","-loglevel","error","-y",*map(str,args)],
+                          stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW) as proc:
+        try:
+            while True:
+                try:
+                    _,err=proc.communicate(timeout=.3)
+                    break
+                except subprocess.TimeoutExpired:
+                    report(stage,percent)
+        except BaseException:
+            proc.kill()
+            proc.communicate()
+            raise
+        if proc.returncode:
+            raise ValueError("无法读取视频，请检查格式、文件完整性或磁盘空间。\n"+err.decode("utf8","replace")[-500:])
+
 def run(*args):
     result = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *map(str, args)],
         capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -92,7 +110,7 @@ def captions(src, folder, report):
     if not has_audio:
         return [], "无音轨"
     report("本地识别普通话对白", 8)
-    run("-i",src,"-vn","-ac",1,"-ar",16000,"-c:a","pcm_s16le",wav)
+    import_media(report,"提取原声",8,"-i",src,"-vn","-ac",1,"-ar",16000,"-c:a","pcm_s16le",wav)
     import vosk
     vosk.SetLogLevel(-1)
     # The Windows Kaldi loader handles ASCII relative paths reliably under a Unicode working directory.
@@ -106,6 +124,8 @@ def captions(src, folder, report):
             lines.append([round(part[0]["start"]*1000), round(part[-1]["end"]*1000), "".join(w["word"] for w in part)])
     with wave.open(str(wav)) as audio:
         while chunk := audio.readframes(8000):
+            if audio.tell()%64000==0:
+                report("本地识别普通话对白",8+int(6*audio.tell()/max(1,audio.getnframes())))
             if rec.AcceptWaveform(chunk):
                 collect(rec.Result())
     collect(rec.FinalResult())
@@ -116,9 +136,15 @@ def scan(src, folder, report, options=None):
     src = Path(src).resolve()
     folder.mkdir(parents=True,exist_ok=True)
     video = folder / "source.mp4"
+    report("读取原视频信息",1)
+    raw=cv2.VideoCapture(str(src))
+    info=[raw.get(k) for k in (cv2.CAP_PROP_FRAME_WIDTH,cv2.CAP_PROP_FRAME_HEIGHT,cv2.CAP_PROP_FPS)]
+    raw.release()
     report("正在建立 24 fps 时间线", 2)
-    run("-i",src,"-map","0:v:0","-an","-vf","fps=24,scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2","-c:v","libx264","-preset","veryfast","-crf",16,video)
+    import_media(report,"正在建立 24 fps 时间线",2,"-i",src,"-map","0:v:0","-an","-vf","fps=24,scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2","-c:v","libx264","-preset","veryfast","-crf",16,video)
+    report("读取对白与音轨",7)
     lines,source = captions(src, folder, report)
+    report("检测转场和动作变化",15)
     cap = cv2.VideoCapture(str(video))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     bounds, prev, motion, n = [0], None, [], 0
@@ -128,7 +154,7 @@ def scan(src, folder, report, options=None):
             break
         tiny = cv2.resize(frame,(64,36),interpolation=cv2.INTER_AREA)
         diff = 0 if prev is None else cv2.absdiff(tiny,prev).mean()
-        if (diff > 36 and n-bounds[-1] >= 10) or n-bounds[-1] >= 5*FPS:
+        if diff > 36 and n-bounds[-1] >= 10:
             bounds.append(n)
         motion.append(diff)
         prev = tiny
@@ -143,7 +169,7 @@ def scan(src, folder, report, options=None):
     shots = []
     for i,(a,b) in enumerate(zip(bounds,bounds[1:])):
         report(f"提取第 {i+1} 镜关键帧", 80+int(18*i/len(bounds)))
-        for j,f in enumerate([a+(b-a)//8, (a+b)//2, b-1-(b-a)//8]):
+        for j,f in enumerate([a, (a+b)//2, b-1]):
             cap.set(cv2.CAP_PROP_POS_FRAMES,f)
             ok, pic = cap.read()
             if not ok:
@@ -154,6 +180,9 @@ def scan(src, folder, report, options=None):
         shots.append(dict(a=a,b=b,action=action,dialog=text,assets=[],note="",revision=0))
     cap.release()
     project = dict(original=str(src),frames=n,captions=lines,subtitle_source=source,shots=shots,assets={},style=next(iter(STYLES)),ratio="9:16",quality="720P",crop=False,extra="")
+    project["source_info"]=info
+    project["source_cuts"]=bounds[:-1]
+    report("整理原片与分镜预览",99)
     if options:
         project.update(options)
     save_json(folder/"project.json",project)
@@ -224,7 +253,7 @@ def export(folder,p,clips,report):
                         pos += 1
                     image = raw if clips else render_filter(raw,p["style"])
                     frame=fit(image,w,h,p["crop"])
-                    writer.send((frame[:,:,::-1] if p.get("type")=="novel_original" else frame).tobytes())
+                    writer.send(frame[:,:,::-1].tobytes())
                     count+=1
                     if count%12==0:
                         report(f"合成画面 {count}/{p['frames']}",int(95*count/p["frames"]))
@@ -236,12 +265,12 @@ def export(folder,p,clips,report):
         raise ValueError("片段总长度与时间线不符")
     args=["-i",temp,"-i",p["original"]]
     maps=["-map","0:v:0","-map","1:a:0?","-c:v","copy","-c:a","aac","-b:a","192k"]
-    if p["captions"]:
+    if p.get("type")=="novel_original" and p["captions"]:
         srt = target.with_suffix(".srt")
         srt.write_text("\n\n".join(f"{i+1}\n{timecode(a)} --> {timecode(b)}\n{t}" for i,(a,b,t) in enumerate(p["captions"]))+"\n","utf-8")
         args+=["-i",srt]
         maps+=["-map","2:s:0","-c:s","mov_text","-metadata:s:s:0","language=zho"]
-    report("合并音轨与字幕",98)
+    report("封装成片",98)
     tmp=folder/"mux.mp4"
     run(*args,*maps,"-t",count/FPS,"-movflags","+faststart",tmp)
     tmp.replace(target)

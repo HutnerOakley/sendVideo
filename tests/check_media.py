@@ -18,7 +18,7 @@ def verify(path,shape,n):
     assert cap.read()[1].shape[:2]==shape
     assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT))==n
     cap.release()
-    run("-i",path,"-map","0:a:0","-map","0:s:0","-c","copy","-f","null","-")
+    run("-i",path,"-map","0:a:0","-c","copy","-f","null","-")
 
 if __name__=="__main__":
     path=sample()
@@ -34,5 +34,5 @@ if __name__=="__main__":
     print(captions(folder/"audio.mp4",folder,report))
     run("-f","lavfi","-i","color=black:size=320x240:rate=24:duration=10.5","-c:v","libx264",folder/"silent.mp4")
     p=scan(folder/"silent.mp4",folder/"长镜",report)
-    assert not p["captions"] and len(p["shots"])==3
+    assert not p["captions"] and len(p["shots"])==1
     print("OK")

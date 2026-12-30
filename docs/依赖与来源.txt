@@ -2,6 +2,7 @@
 
 Python 3.12     https://www.python.org/
 Qt / PySide6    https://www.qt.io/licensing/open-source-lgpl-obligations
+Qt Multimedia 由 PySide6_Addons 6.8.3 提供，使用随 Qt 分发的多媒体插件及 FFmpeg 动态库预览原片。
 OpenCV          https://opencv.org/license/
 NumPy           https://numpy.org/
 FFmpeg 7.1 由 imageio-ffmpeg 携带，构建信息可执行随附 ffmpeg -version / -L 查询

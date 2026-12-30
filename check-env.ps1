@@ -18,6 +18,7 @@ for line in Path('requirements.txt').read_text('utf8').splitlines():
         sys.exit('Version mismatch: ' + line)
 import cv2, imageio_ffmpeg, vosk, PyInstaller
 from PySide6.QtWidgets import QApplication
+from PySide6.QtMultimedia import QMediaPlayer
 sys.path.insert(0, 'src')
 from routing import DEFAULT, workflow
 for stage in ('image', 'video'):
